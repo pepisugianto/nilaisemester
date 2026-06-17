@@ -380,9 +380,10 @@
         
         let sheetNames = new Set(); // Mencegah nama sheet duplikat
 
-        // Fungsi pembantu untuk membuat Sheet
-        const createExcelSheet = (rawTitle, subjectsList, subjectsObj, students, isSpecial) => {
-            // Sanitasi nama sheet (Maks 30 karakter, buang karakter ilegal Excel)
+        // -------------------------------------------------------------
+        // FUNGSI 1: MEMBUAT SHEET UNTUK KELAS REGULER (Satu per Sheet)
+        // -------------------------------------------------------------
+        const createRegularClassSheet = (rawTitle, subjectsList, subjectsObj, students) => {
             let sheetName = rawTitle.replace(/[\[\]\*\/\\\?\:]/g, '-').trim();
             if (sheetName.length > 30) sheetName = sheetName.substring(0, 15) + "..." + sheetName.substring(sheetName.length - 8);
             
@@ -391,53 +392,46 @@
             while(sheetNames.has(finalName)) { finalName = `${sheetName}_${suffix++}`; }
             sheetNames.add(finalName);
 
-            const sheet = workbook.addWorksheet(finalName, {views: [{state: 'frozen', xSplit: 3, ySplit: 3}]}); // Freeze Panes
+            const sheet = workbook.addWorksheet(finalName, {views: [{state: 'frozen', xSplit: 3, ySplit: 3}]});
             
-            let totalCols = 3 + subjectsList.length + 2; // (No,Nama,NIM) + (Matkuls) + (SKS,IPK)
-            let endLetter = sheet.getColumn(totalCols - 2).letter; // Huruf abjad untuk matkul terakhir
+            let totalCols = 3 + subjectsList.length + 2; 
+            let endLetter = sheet.getColumn(totalCols - 2).letter; 
             let sksColLtr = sheet.getColumn(totalCols - 1).letter;
             let ipkColLtr = sheet.getColumn(totalCols).letter;
 
-            // Baris 1: Judul
             sheet.mergeCells(`A1:${ipkColLtr}1`);
             let titleCell = sheet.getCell('A1');
-            titleCell.value = isSpecial ? `Rekapitulasi KRS Individu: ${rawTitle}` : `Rekapitulasi Nilai Kelas: ${rawTitle}`;
-            titleCell.font = { name: 'Arial', size: 14, bold: true };
+            titleCell.value = `Rekapitulasi Nilai Kelas: ${rawTitle}`;
+            titleCell.font = { name: 'Arial', size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
             titleCell.alignment = { vertical: 'middle', horizontal: 'center' };
-            titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: isSpecial ? 'FFF59E0B' : 'FF1E293B' } }; // Amber / Slate
-            titleCell.font.color = { argb: 'FFFFFFFF' };
+            titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } }; 
 
-            // Baris 2: Header Utama
             let headerRowData = ['No.', 'Nama Mahasiswa', 'NIM'];
             subjectsList.forEach(s => headerRowData.push(s));
             headerRowData.push('Σ SKS', 'IPK');
             let row2 = sheet.addRow(headerRowData);
 
-            // Baris 3: Header SKS
             let sksRowData = ['', '', ''];
             subjectsList.forEach(s => sksRowData.push(subjectsObj[s] || 2));
             sksRowData.push('', '');
             let row3 = sheet.addRow(sksRowData);
 
-            // Styling Header
             [row2, row3].forEach((r, idx) => {
                 r.eachCell((cell, colNumber) => {
                     cell.font = { bold: true, color: { argb: 'FF334155' } };
-                    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: idx === 0 }; // Wrap Text di baris nama matkul
+                    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: idx === 0 }; 
                     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
                     cell.border = { top: {style:'thin'}, left: {style:'thin'}, bottom: {style:'thin'}, right: {style:'thin'} };
                 });
             });
 
-            // Set Lebar Kolom
-            sheet.getColumn(1).width = 5;  // No
-            sheet.getColumn(2).width = 30; // Nama
-            sheet.getColumn(3).width = 15; // NIM
-            for(let i=4; i<=totalCols-2; i++) { sheet.getColumn(i).width = 15; } // Matkul
-            sheet.getColumn(totalCols - 1).width = 10; // SKS
-            sheet.getColumn(totalCols).width = 10; // IPK
+            sheet.getColumn(1).width = 5;  
+            sheet.getColumn(2).width = 30; 
+            sheet.getColumn(3).width = 15; 
+            for(let i=4; i<=totalCols-2; i++) { sheet.getColumn(i).width = 15; } 
+            sheet.getColumn(totalCols - 1).width = 10; 
+            sheet.getColumn(totalCols).width = 10; 
 
-            // Baris Data Mahasiswa
             students.sort((a,b) => a.name.localeCompare(b.name)).forEach((mhs, index) => {
                 let rowNum = index + 4;
                 let rowData = [index + 1, mhs.name, mhs.nim];
@@ -446,23 +440,16 @@
                     let gradeLetter = mhs.grades[sub];
                     if (gradeLetter) {
                         rowData.push(GRADE_WEIGHTS[gradeLetter] !== undefined ? GRADE_WEIGHTS[gradeLetter] : 0);
-                    } else {
-                        rowData.push('-');
-                    }
+                    } else { rowData.push('-'); }
                 });
                 
                 let r = sheet.addRow(rowData);
                 
-                // --- INJEKSI RUMUS EXCEL ---
-                // Rumus SUMIF SKS: =SUMIF(D4:X4, ">=0", D$3:X$3)
                 r.getCell(totalCols - 1).value = { formula: `SUMIF(D${rowNum}:${endLetter}${rowNum}, ">=0", D$3:${endLetter}$3)` };
-                
-                // Rumus IPK: =IFERROR(SUMPRODUCT(D4:X4, D$3:X$3) / Y4, 0)
                 let cellIPK = r.getCell(totalCols);
                 cellIPK.value = { formula: `IFERROR(SUMPRODUCT(D${rowNum}:${endLetter}${rowNum}, D$3:${endLetter}$3)/${sksColLtr}${rowNum}, 0)` };
-                cellIPK.numFmt = '0.00'; // Format 2 desimal
+                cellIPK.numFmt = '0.00'; 
 
-                // Styling dan Warna Sel
                 r.eachCell((cell, colNumber) => {
                     cell.border = { top: {style:'thin'}, left: {style:'thin'}, bottom: {style:'thin'}, right: {style:'thin'} };
                     cell.alignment = { vertical: 'middle', horizontal: colNumber === 2 ? 'left' : 'center' };
@@ -470,40 +457,143 @@
                     if(colNumber >= 4 && colNumber <= totalCols - 2) {
                         cell.font = { bold: true };
                         if (cell.value === 2) {
-                            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF9C3' } }; // Kuning
+                            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF9C3' } };
                             cell.font.color = { argb: 'FFA16207' };
                         } else if (cell.value === 1 || cell.value === 0) {
-                            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } }; // Merah
+                            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
                             cell.font.color = { argb: 'FFB91C1C' };
                         }
                     }
-                    if (colNumber >= totalCols - 1) { // Kolom SKS dan IPK (Ditebalkan)
+                    if (colNumber >= totalCols - 1) { 
                         cell.font = { bold: true, color: { argb: colNumber === totalCols ? 'FF047857' : 'FFC2410C' } }; 
                     }
                 });
             });
         };
 
-        // Eksekusi Pembuatan Sheet Kelas
+        // Eksekusi Kelas Reguler
         Object.keys(dataByClass).sort().forEach(cls => {
             if(Object.keys(dataByClass[cls]).length > 0) {
                 let subjectsObj = subjectsByClass[cls];
                 let subjectsList = Object.keys(subjectsObj).sort();
-                createExcelSheet(`Kelas ${cls}`, subjectsList, subjectsObj, Object.values(dataByClass[cls]), false);
+                createRegularClassSheet(`Kelas ${cls}`, subjectsList, subjectsObj, Object.values(dataByClass[cls]));
             }
         });
 
-        // Eksekusi Pembuatan Sheet KRS Individu (Outliers)
-        Object.values(outlierData).sort((a,b) => a.name.localeCompare(b.name)).forEach(mhs => {
-            let mySubjects = Object.keys(mhs.grades).sort();
-            let mySubjectsObj = {};
-            mySubjects.forEach(sub => {
-                let foundSks = 2; 
-                for(let c in subjectsByClass) { if(subjectsByClass[c][sub]) { foundSks = subjectsByClass[c][sub]; break; } }
-                mySubjectsObj[sub] = foundSks;
+        // -------------------------------------------------------------
+        // FUNGSI 2: MEMBUAT SATU SHEET KHUSUS UNTUK SEMUA OUTLIERS (Menumpuk ke Bawah)
+        // -------------------------------------------------------------
+        const outlierStudents = Object.values(outlierData).sort((a,b) => a.name.localeCompare(b.name));
+        
+        if (outlierStudents.length > 0) {
+            const sheetOutlier = workbook.addWorksheet('Lintas Angkatan', {views: [{state: 'frozen', xSplit: 3}]});
+            
+            // Lebar default untuk sheet Lintas Angkatan
+            sheetOutlier.getColumn(1).width = 5;  
+            sheetOutlier.getColumn(2).width = 30; 
+            sheetOutlier.getColumn(3).width = 15; 
+            for(let i=4; i<=25; i++) { sheetOutlier.getColumn(i).width = 15; } // Cadangan lebar kolom untuk banyak matkul
+
+            let currentRow = 1;
+
+            outlierStudents.forEach((mhs, index) => {
+                let mySubjects = Object.keys(mhs.grades).sort();
+                let totalCols = 3 + mySubjects.length + 2;
+                
+                let endColLtr = sheetOutlier.getColumn(totalCols - 2).letter;
+                let sksColLtr = sheetOutlier.getColumn(totalCols - 1).letter;
+                let ipkColLtr = sheetOutlier.getColumn(totalCols).letter;
+
+                // 1. Judul Mahasiswa
+                sheetOutlier.mergeCells(`A${currentRow}:${ipkColLtr}${currentRow}`);
+                let titleCell = sheetOutlier.getCell(`A${currentRow}`);
+                titleCell.value = `KRS Individu: ${mhs.name} (${mhs.nim})`;
+                titleCell.font = { name: 'Arial', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
+                titleCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+                titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF59E0B' } }; // Amber
+                currentRow++;
+
+                // 2. Header Tabel
+                let headerRowData = ['No.', 'Nama Mahasiswa', 'NIM'];
+                mySubjects.forEach(s => headerRowData.push(s));
+                headerRowData.push('Σ SKS', 'IPK');
+                let headerRow = sheetOutlier.getRow(currentRow);
+                headerRow.values = headerRowData;
+                currentRow++;
+
+                // 3. Sub-Header Tabel (SKS)
+                let sksRowData = ['', '', ''];
+                mySubjects.forEach(sub => {
+                    let foundSks = 2; 
+                    for(let c in subjectsByClass) { if(subjectsByClass[c][sub]) { foundSks = subjectsByClass[c][sub]; break; } }
+                    sksRowData.push(foundSks);
+                });
+                sksRowData.push('', '');
+                let subHeaderRow = sheetOutlier.getRow(currentRow);
+                subHeaderRow.values = sksRowData;
+                
+                // Styling Header
+                [headerRow, subHeaderRow].forEach((r, idx) => {
+                    r.eachCell((cell, colNumber) => {
+                        if (colNumber <= totalCols) {
+                            cell.font = { bold: true, color: { argb: 'FF334155' } };
+                            cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: idx === 0 };
+                            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+                            cell.border = { top: {style:'thin'}, left: {style:'thin'}, bottom: {style:'thin'}, right: {style:'thin'} };
+                        }
+                    });
+                });
+                currentRow++;
+
+                // 4. Baris Data Nilai
+                let rowData = [1, mhs.name, mhs.nim];
+                mySubjects.forEach(sub => {
+                    let gradeLetter = mhs.grades[sub];
+                    if (gradeLetter) {
+                        rowData.push(GRADE_WEIGHTS[gradeLetter] !== undefined ? GRADE_WEIGHTS[gradeLetter] : 0);
+                    } else {
+                        rowData.push('-');
+                    }
+                });
+                
+                let dataRow = sheetOutlier.getRow(currentRow);
+                dataRow.values = rowData;
+
+                // Injeksi Formula Secara Dinamis per Blok
+                let rNum = currentRow;
+                let subRowSks = rNum - 1;
+                dataRow.getCell(totalCols - 1).value = { formula: `SUMIF(D${rNum}:${endColLtr}${rNum}, ">=0", D${subRowSks}:${endColLtr}${subRowSks})` };
+                
+                let cellIPK = dataRow.getCell(totalCols);
+                cellIPK.value = { formula: `IFERROR(SUMPRODUCT(D${rNum}:${endColLtr}${rNum}, D${subRowSks}:${endColLtr}${subRowSks})/${sksColLtr}${rNum}, 0)` };
+                cellIPK.numFmt = '0.00';
+
+                // Styling Data
+                dataRow.eachCell((cell, colNumber) => {
+                    if (colNumber <= totalCols) {
+                        cell.border = { top: {style:'thin'}, left: {style:'thin'}, bottom: {style:'thin'}, right: {style:'thin'} };
+                        cell.alignment = { vertical: 'middle', horizontal: colNumber === 2 ? 'left' : 'center' };
+                        
+                        if(colNumber >= 4 && colNumber <= totalCols - 2) {
+                            cell.font = { bold: true };
+                            if (cell.value === 2) {
+                                cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF9C3' } };
+                                cell.font.color = { argb: 'FFA16207' };
+                            } else if (cell.value === 1 || cell.value === 0) {
+                                cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+                                cell.font.color = { argb: 'FFB91C1C' };
+                            }
+                        }
+                        if (colNumber >= totalCols - 1) { 
+                            cell.font = { bold: true, color: { argb: colNumber === totalCols ? 'FF047857' : 'FFC2410C' } }; 
+                        }
+                    }
+                });
+
+                // Tambahkan jeda 3 baris kosong untuk mahasiswa berikutnya (agar saat di-print ada jarak)
+                currentRow += 3;
             });
-            createExcelSheet(mhs.name, mySubjects, mySubjectsObj, [mhs], true);
-        });
+        }
 
         // Generate Blob dan Unduh File
         const buffer = await workbook.xlsx.writeBuffer();
