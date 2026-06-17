@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sistem Ekstraksi & Rekap Nilai Akademik</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script>pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';</script>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.3.0/exceljs.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+    
+    <style>
+        body { font-family: 'Nunito', sans-serif; }
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #f1f5f9; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+        .upload-area { transition: all 0.3s ease; }
+        .upload-area:hover { background-color: #f8fafc; border-color: #3b82f6; }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen py-4 px-2 sm:px-4 text-xs">
+
+    <div class="w-full space-y-4">
+        
+        <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-200 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+            <div>
+                <h1 class="text-xl font-extrabold text-slate-900 tracking-tight">Sistem Ekstraksi PDF Nilai</h1>
+                <p class="text-slate-500 text-xs mt-0.5">Otomatisasi pemisahan mahasiswa reguler dan lintas angkatan.</p>
+            </div>
+            <div id="actionArea" class="hidden">
+                <button id="btnExport" onclick="exportToExcelPro()" class="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2 rounded-lg font-bold shadow-md transition-all flex items-center gap-2">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>
+                    <span>Download Excel Berwarna + Rumus</span>
+                </button>
+            </div>
+        </div>
+
+        <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200 text-center">
+            <div class="upload-area border-2 border-dashed border-slate-300 rounded-lg p-6 cursor-pointer max-w-2xl mx-auto" onclick="document.getElementById('fileInput').click()">
+                <div class="bg-blue-50 text-blue-600 w-12 h-12 mx-auto rounded-full flex items-center justify-center mb-2">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"></path></svg>
+                </div>
+                <h3 class="text-sm font-bold text-slate-800">Pilih Dokumen Laporan Nilai (PDF)</h3>
+                <p class="text-slate-500 text-xs mt-1">Sistem menggunakan Radar Scanning untuk akurasi data matkul tinggi.</p>
+                <input type="file" id="fileInput" accept=".pdf" class="hidden" onchange="processFile(this)">
+            </div>
+            <div id="status" class="mt-3 text-xs font-bold text-blue-600 h-4"></div>
+        </div>
+
+        <div id="resultContainer" class="space-y-6"></div>
+        
+    </div>
+
+<script>
+    let dataByClass = {}; 
+    let subjectsByClass = {}; 
+    let outlierData = {}; 
+    
+    const GRADE_WEIGHTS = { 'A': 4, 'B': 3, 'C': 2, 'D': 1, 'E': 0 };
+    const GRADE_REGEX = /^[A-E]$/; 
+
+    async function processFile(input) {
+        const file = input.files[0];
+        if (!file) return;
+        resetData();
+        updateStatus("Memproses dokumen PDF...", true);
+
+        const reader = new FileReader();
+        reader.onload = async function(e) {
+            const typedarray = new Uint8Array(e.target.result);
+            try {
+                const pdf = await pdfjsLib.getDocument(typedarray).promise;
+                await extractDataFromPDF(pdf);
+            } catch (error) {
+                console.error(error);
+                updateStatus("Gagal membaca file PDF. Pastikan format dokumen benar.", false);
+            }
+        };
+        reader.readAsArrayBuffer(file);
+    }
+
+    async function extractDataFromPDF(pdf) {
+        updateStatus(`Mengekstrak data dari ${pdf.numPages} halaman...`, true);
+
+        for (let i = 1; i <= pdf.numPages; i++) {
+            const page = await pdf.getPage(i);
+            const textContent = await page.getTextContent();
+            const items = textContent.items.map(item => item.str.trim()).filter(str => str !== "");
+
+            // --- 1. EKSTRAKSI NAMA KELAS ---
+            let currentClass = "UMUM";
+            for (let idx = 0; idx < items.length; idx++) {
+                if (/nama kelas/i.test(items[idx])) {
+                    for (let offset of [1, 2, 3, 4]) {
+                        let checkIdx = idx + offset;
+                        if (items[checkIdx]) {
+                            let txt = items[checkIdx].replace(/^[:\-\s]+/, '').trim();
+                            if (txt.length > 0 && txt.length < 8 && !/sistem|reguler|kuliah|pengajar/i.test(txt)) {
+                                currentClass = txt;
+                                break;
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+
+            // --- 2. EKSTRAKSI MATA KULIAH ---
+            let currentSubject = "";
+            let currentSKS = 2; 
+
+            for (let idx = 0; idx < items.length; idx++) {
+                if (/mata kuliah/i.test(items[idx])) {
+                    let inline = items[idx].replace(/mata kuliah/i, '').replace(/^[:\-\s]+/, '').trim();
+                    if (inline.length > 4) { currentSubject = inline; break; }
+                    
+                    for (let offset of [-3, -2, -1, 1, 2, 3]) {
+                        let checkIdx = idx + offset;
+                        if (items[checkIdx]) {
+                            let txt = items[checkIdx].trim();
+                            if (txt.startsWith(":") && txt.length > 4 && !/reguler/i.test(txt)) {
+                                currentSubject = txt; break;
+                            }
+                        }
+                    }
+                    if (currentSubject) break;
+
+                    for (let offset of [-3, -2, -1, 1, 2, 3]) {
+                        let checkIdx = idx + offset;
+                        if (items[checkIdx] === ":" && items[checkIdx+1] && items[checkIdx+1].length > 4) {
+                            currentSubject = items[checkIdx+1].trim(); break;
+                        }
+                    }
+                    if (currentSubject) break;
+
+                    for (let offset of [-2, -1, 1, 2]) {
+                        let checkIdx = idx + offset;
+                        let txt = items[checkIdx] ? items[checkIdx].trim() : "";
+                        if (txt.length > 5 && txt === txt.toUpperCase() && !/PENGAJAR|SISTEM|REGULER/i.test(txt)) {
+                            currentSubject = txt; break;
+                        }
+                    }
+                    break;
+                }
+            }
+
+            if (currentSubject) {
+                currentSubject = currentSubject.replace(/^[:\-\s]+/, '').split(/Nama|Kelas|Pengajar/i)[0].trim();
+            }
+            if (!currentSubject || currentSubject === "") {
+                currentSubject = "[MATKUL HALAMAN " + i + "]"; 
+            }
+
+            if (!subjectsByClass[currentClass]) subjectsByClass[currentClass] = {};
+            if (!subjectsByClass[currentClass][currentSubject]) {
+                subjectsByClass[currentClass][currentSubject] = currentSKS;
+            }
+            if (!dataByClass[currentClass]) dataByClass[currentClass] = {};
+
+            // --- 3. EKSTRAKSI MAHASISWA DAN NILAI ---
+            for (let j = 0; j < items.length; j++) {
+                const txt = items[j];
+                if (/^751\d{9}/.test(txt)) {
+                    let nim = txt;
+                    let nameParts = [];
+                    let bestGrade = null;
+
+                    for(let k = 1; k <= 8; k++) {
+                        let part = items[j+k];
+                        if(part && /^[A-Z\s'\.\-]+$/.test(part) && !GRADE_REGEX.test(part)) {
+                            nameParts.push(part);
+                        } else { break; } 
+                    }
+                    let name = nameParts.join(" ").trim();
+                    
+                    if (!dataByClass[currentClass][nim]) {
+                        dataByClass[currentClass][nim] = { nim: nim, name: name, grades: {} };
+                    } else if (name.length > dataByClass[currentClass][nim].name.length) {
+                        dataByClass[currentClass][nim].name = name; 
+                    }
+
+                    for(let k = nameParts.length + 1; k < 15; k++) {
+                        if (!items[j+k]) continue;
+                        let val = items[j+k].trim();
+                        if (GRADE_REGEX.test(val)) {
+                            bestGrade = val;
+                            break; 
+                        }
+                    }
+                    
+                    if (bestGrade) dataByClass[currentClass][nim].grades[currentSubject] = bestGrade;
+                }
+            }
+        }
+
+        separateOutliers();
+        renderTables();
+        updateStatus("Ekstraksi berhasil diselesaikan.", false);
+        document.getElementById('actionArea').classList.remove('hidden');
+    }
+
+    function separateOutliers() {
+        outlierData = {};
+        Object.keys(dataByClass).forEach(cls => {
+            const students = Object.values(dataByClass[cls]);
+            if (students.length === 0) return;
+
+            let yearCounts = {};
+            students.forEach(s => {
+                let year = s.nim.substring(7, 9); 
+                yearCounts[year] = (yearCounts[year] || 0) + 1;
+            });
+
+            let dominantYear = Object.keys(yearCounts).reduce((a, b) => yearCounts[a] > yearCounts[b] ? a : b);
+            
+            const nims = Object.keys(dataByClass[cls]);
+            nims.forEach(nim => {
+                let studentYear = nim.substring(7, 9);
+                if (studentYear !== dominantYear) {
+                    const studentData = dataByClass[cls][nim];
+                    if (!outlierData[nim]) {
+                        outlierData[nim] = { 
+                            nim: nim, name: studentData.name, grades: {}, originalClasses: new Set()
+                        };
+                    }
+                    Object.assign(outlierData[nim].grades, studentData.grades);
+                    outlierData[nim].originalClasses.add(cls);
+                    delete dataByClass[cls][nim];
+                }
+            });
+        });
+
+        const outlierNIMs = Object.keys(outlierData);
+        outlierNIMs.forEach(nim => {
+            Object.keys(dataByClass).forEach(cls => {
+                if (dataByClass[cls][nim]) {
+                    Object.assign(outlierData[nim].grades, dataByClass[cls][nim].grades);
+                    outlierData[nim].originalClasses.add(cls);
+                    delete dataByClass[cls][nim]; 
+                }
+            });
+        });
+    }
+
+    function renderTables() {
+        const container = document.getElementById('resultContainer');
+        container.innerHTML = "";
+        
+        const sortedClasses = Object.keys(dataByClass).sort();
+        sortedClasses.forEach((cls) => {
+            if(Object.keys(dataByClass[cls]).length === 0) return; 
+            const subjectsObj = subjectsByClass[cls];
+            const subjectsList = Object.keys(subjectsObj).sort();
+            container.innerHTML += buildTableHTML(cls, subjectsList, subjectsObj, Object.values(dataByClass[cls]), false);
+        });
+
+        if (Object.keys(outlierData).length > 0) {
+            container.innerHTML += `
+                <div class="mt-8 mb-4 border-l-4 border-amber-500 pl-4">
+                    <h3 class="text-base font-extrabold text-slate-800">Tabel Khusus Lintas Angkatan</h3>
+                    <p class="text-xs text-slate-500">KRS Mahasiswa Dipisah Secara Personal.</p>
+                </div>`;
+            
+            const sortedOutliers = Object.values(outlierData).sort((a,b) => a.name.localeCompare(b.name));
+            sortedOutliers.forEach(mhs => {
+                const mySubjects = Object.keys(mhs.grades).sort();
+                let mySubjectsObj = {};
+                mySubjects.forEach(sub => {
+                    let foundSks = 2; 
+                    for(let c in subjectsByClass) {
+                        if(subjectsByClass[c][sub]) { foundSks = subjectsByClass[c][sub]; break; }
+                    }
+                    mySubjectsObj[sub] = foundSks;
+                });
+                container.innerHTML += buildTableHTML(`${mhs.name} (${mhs.nim})`, mySubjects, mySubjectsObj, [mhs], true);
+            });
+        }
+    }
+
+    function buildTableHTML(title, subjectsList, subjectsObj, students, isSpecial) {
+        let headerBg = isSpecial ? "bg-amber-500" : "bg-slate-800";
+        let subTitle = isSpecial ? "KRS Personal" : `${subjectsList.length} Mata Kuliah`;
+
+        let theadHTML = `
+            <tr class="bg-slate-200 text-slate-700 text-[11px] uppercase tracking-wider">
+                <th class="px-2 py-1.5 font-bold text-center border border-slate-300" rowspan="2">No.</th>
+                <th class="px-3 py-1.5 font-bold text-left border border-slate-300 min-w-[200px]" rowspan="2">Nama</th>
+                <th class="px-3 py-1.5 font-bold text-center border border-slate-300 min-w-[120px]" rowspan="2">NIM</th>
+        `;
+        let subHeaderHTML = `<tr class="bg-slate-100 text-slate-600 text-[10px] uppercase">`;
+
+        subjectsList.forEach(sub => {
+            theadHTML += `<th class="px-2 py-1.5 font-bold text-center border border-slate-300 min-w-[100px] max-w-[220px] whitespace-normal leading-tight">${sub}</th>`;
+            let sks = subjectsObj[sub] || 2;
+            subHeaderHTML += `<th class="px-2 py-1 text-center border border-slate-300 whitespace-nowrap">${sks} SKS</th>`;
+        });
+
+        theadHTML += `
+                <th class="px-2 py-1.5 font-bold text-center border border-slate-300 bg-orange-100 text-orange-800" rowspan="2">Σ SKS</th>
+                <th class="px-2 py-1.5 font-bold text-center border border-slate-300 bg-emerald-100 text-emerald-800" rowspan="2">IPK</th>
+            </tr>
+        `;
+        subHeaderHTML += `</tr>`;
+
+        let bodyHTML = "";
+        let no = 1;
+        
+        students.sort((a,b) => a.name.localeCompare(b.name)).forEach(mhs => {
+            let rowHTML = `
+                <tr class="hover:bg-slate-100 transition-colors border-b border-slate-200">
+                    <td class="px-2 py-1.5 text-center text-slate-500 border-x border-slate-200">${no++}</td>
+                    <td class="px-3 py-1.5 border-x border-slate-200 font-extrabold text-slate-900">${mhs.name}</td>
+                    <td class="px-3 py-1.5 border-x border-slate-200 text-center font-mono text-[11px] text-slate-500 tracking-tight">${mhs.nim}</td>
+            `;
+            
+            let totalSKS = 0; let totalPoints = 0;
+
+            subjectsList.forEach(sub => {
+                const gradeLetter = mhs.grades[sub];
+                const sks = subjectsObj[sub] || 2;
+                
+                if (gradeLetter) {
+                    let bobot = GRADE_WEIGHTS[gradeLetter] !== undefined ? GRADE_WEIGHTS[gradeLetter] : 0;
+                    let bgClass = ""; let textClass = "text-slate-800";
+                    
+                    if (bobot === 2) {
+                        bgClass = "bg-yellow-100"; textClass = "text-yellow-700";
+                    } else if (bobot === 1 || bobot === 0) {
+                        bgClass = "bg-red-100"; textClass = "text-red-700";
+                    }
+
+                    rowHTML += `<td class="px-2 py-1.5 text-center border-x border-slate-200 whitespace-nowrap ${bgClass}"><span class="font-black ${textClass} text-[13px]">${bobot}</span></td>`;
+                    totalPoints += (bobot * sks); totalSKS += sks;
+                } else {
+                    rowHTML += `<td class="px-2 py-1.5 text-center border-x border-slate-200 text-slate-300">-</td>`;
+                }
+            });
+
+            let ipk = totalSKS > 0 ? (totalPoints / totalSKS).toFixed(2) : "0.00";
+            rowHTML += `
+                <td class="px-2 py-1.5 text-center border-x border-slate-200 bg-orange-50 font-bold text-orange-700">${totalSKS}</td>
+                <td class="px-2 py-1.5 text-center border-x border-slate-200 bg-emerald-50 font-black text-emerald-700">${ipk}</td>
+            </tr>`;
+            bodyHTML += rowHTML;
+        });
+
+        return `
+            <div class="bg-white rounded-xl shadow-sm border border-slate-300 overflow-hidden mb-4">
+                <div class="${headerBg} text-white px-4 py-2 flex justify-between items-center">
+                    <h4 class="font-bold text-sm flex items-center gap-2">${title}</h4>
+                    <span class="text-[10px] bg-white/20 px-2 py-0.5 rounded-full font-bold tracking-wide">${subTitle}</span>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left border-collapse whitespace-nowrap">
+                        <thead>${theadHTML}${subHeaderHTML}</thead>
+                        <tbody>${bodyHTML}</tbody>
+                    </table>
+                </div>
+            </div>
+        `;
+    }
+
+    // =====================================================================
+    // FUNGSI EKSPOR EXCELJS (FORMULA EXCEL ASLI & FORMATTING WARNA)
+    // =====================================================================
+    async function exportToExcelPro() {
+        const btn = document.getElementById('btnExport');
+        const originalText = btn.innerHTML;
+        btn.innerHTML = `<span>⏳ Sedang Menyusun Excel...</span>`;
+        btn.classList.add('opacity-75', 'cursor-not-allowed');
+
+        const workbook = new ExcelJS.Workbook();
+        workbook.creator = 'Sistem Rekap Admin Akademik';
+        
+        let sheetNames = new Set(); // Mencegah nama sheet duplikat
+
+        // Fungsi pembantu untuk membuat Sheet
+        const createExcelSheet = (rawTitle, subjectsList, subjectsObj, students, isSpecial) => {
+            // Sanitasi nama sheet (Maks 30 karakter, buang karakter ilegal Excel)
+            let sheetName = rawTitle.replace(/[\[\]\*\/\\\?\:]/g, '-').trim();
+            if (sheetName.length > 30) sheetName = sheetName.substring(0, 15) + "..." + sheetName.substring(sheetName.length - 8);
+            
+            let suffix = 1;
+            let finalName = sheetName;
+            while(sheetNames.has(finalName)) { finalName = `${sheetName}_${suffix++}`; }
+            sheetNames.add(finalName);
+
+            const sheet = workbook.addWorksheet(finalName, {views: [{state: 'frozen', xSplit: 3, ySplit: 3}]}); // Freeze Panes
+            
+            let totalCols = 3 + subjectsList.length + 2; // (No,Nama,NIM) + (Matkuls) + (SKS,IPK)
+            let endLetter = sheet.getColumn(totalCols - 2).letter; // Huruf abjad untuk matkul terakhir
+            let sksColLtr = sheet.getColumn(totalCols - 1).letter;
+            let ipkColLtr = sheet.getColumn(totalCols).letter;
+
+            // Baris 1: Judul
+            sheet.mergeCells(`A1:${ipkColLtr}1`);
+            let titleCell = sheet.getCell('A1');
+            titleCell.value = isSpecial ? `Rekapitulasi KRS Individu: ${rawTitle}` : `Rekapitulasi Nilai Kelas: ${rawTitle}`;
+            titleCell.font = { name: 'Arial', size: 14, bold: true };
+            titleCell.alignment = { vertical: 'middle', horizontal: 'center' };
+            titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: isSpecial ? 'FFF59E0B' : 'FF1E293B' } }; // Amber / Slate
+            titleCell.font.color = { argb: 'FFFFFFFF' };
+
+            // Baris 2: Header Utama
+            let headerRowData = ['No.', 'Nama Mahasiswa', 'NIM'];
+            subjectsList.forEach(s => headerRowData.push(s));
+            headerRowData.push('Σ SKS', 'IPK');
+            let row2 = sheet.addRow(headerRowData);
+
+            // Baris 3: Header SKS
+            let sksRowData = ['', '', ''];
+            subjectsList.forEach(s => sksRowData.push(subjectsObj[s] || 2));
+            sksRowData.push('', '');
+            let row3 = sheet.addRow(sksRowData);
+
+            // Styling Header
+            [row2, row3].forEach((r, idx) => {
+                r.eachCell((cell, colNumber) => {
+                    cell.font = { bold: true, color: { argb: 'FF334155' } };
+                    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: idx === 0 }; // Wrap Text di baris nama matkul
+                    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+                    cell.border = { top: {style:'thin'}, left: {style:'thin'}, bottom: {style:'thin'}, right: {style:'thin'} };
+                });
+            });
+
+            // Set Lebar Kolom
+            sheet.getColumn(1).width = 5;  // No
+            sheet.getColumn(2).width = 30; // Nama
+            sheet.getColumn(3).width = 15; // NIM
+            for(let i=4; i<=totalCols-2; i++) { sheet.getColumn(i).width = 15; } // Matkul
+            sheet.getColumn(totalCols - 1).width = 10; // SKS
+            sheet.getColumn(totalCols).width = 10; // IPK
+
+            // Baris Data Mahasiswa
+            students.sort((a,b) => a.name.localeCompare(b.name)).forEach((mhs, index) => {
+                let rowNum = index + 4;
+                let rowData = [index + 1, mhs.name, mhs.nim];
+                
+                subjectsList.forEach(sub => {
+                    let gradeLetter = mhs.grades[sub];
+                    if (gradeLetter) {
+                        rowData.push(GRADE_WEIGHTS[gradeLetter] !== undefined ? GRADE_WEIGHTS[gradeLetter] : 0);
+                    } else {
+                        rowData.push('-');
+                    }
+                });
+                
+                let r = sheet.addRow(rowData);
+                
+                // --- INJEKSI RUMUS EXCEL ---
+                // Rumus SUMIF SKS: =SUMIF(D4:X4, ">=0", D$3:X$3)
+                r.getCell(totalCols - 1).value = { formula: `SUMIF(D${rowNum}:${endLetter}${rowNum}, ">=0", D$3:${endLetter}$3)` };
+                
+                // Rumus IPK: =IFERROR(SUMPRODUCT(D4:X4, D$3:X$3) / Y4, 0)
+                let cellIPK = r.getCell(totalCols);
+                cellIPK.value = { formula: `IFERROR(SUMPRODUCT(D${rowNum}:${endLetter}${rowNum}, D$3:${endLetter}$3)/${sksColLtr}${rowNum}, 0)` };
+                cellIPK.numFmt = '0.00'; // Format 2 desimal
+
+                // Styling dan Warna Sel
+                r.eachCell((cell, colNumber) => {
+                    cell.border = { top: {style:'thin'}, left: {style:'thin'}, bottom: {style:'thin'}, right: {style:'thin'} };
+                    cell.alignment = { vertical: 'middle', horizontal: colNumber === 2 ? 'left' : 'center' };
+                    
+                    if(colNumber >= 4 && colNumber <= totalCols - 2) {
+                        cell.font = { bold: true };
+                        if (cell.value === 2) {
+                            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF9C3' } }; // Kuning
+                            cell.font.color = { argb: 'FFA16207' };
+                        } else if (cell.value === 1 || cell.value === 0) {
+                            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } }; // Merah
+                            cell.font.color = { argb: 'FFB91C1C' };
+                        }
+                    }
+                    if (colNumber >= totalCols - 1) { // Kolom SKS dan IPK (Ditebalkan)
+                        cell.font = { bold: true, color: { argb: colNumber === totalCols ? 'FF047857' : 'FFC2410C' } }; 
+                    }
+                });
+            });
+        };
+
+        // Eksekusi Pembuatan Sheet Kelas
+        Object.keys(dataByClass).sort().forEach(cls => {
+            if(Object.keys(dataByClass[cls]).length > 0) {
+                let subjectsObj = subjectsByClass[cls];
+                let subjectsList = Object.keys(subjectsObj).sort();
+                createExcelSheet(`Kelas ${cls}`, subjectsList, subjectsObj, Object.values(dataByClass[cls]), false);
+            }
+        });
+
+        // Eksekusi Pembuatan Sheet KRS Individu (Outliers)
+        Object.values(outlierData).sort((a,b) => a.name.localeCompare(b.name)).forEach(mhs => {
+            let mySubjects = Object.keys(mhs.grades).sort();
+            let mySubjectsObj = {};
+            mySubjects.forEach(sub => {
+                let foundSks = 2; 
+                for(let c in subjectsByClass) { if(subjectsByClass[c][sub]) { foundSks = subjectsByClass[c][sub]; break; } }
+                mySubjectsObj[sub] = foundSks;
+            });
+            createExcelSheet(mhs.name, mySubjects, mySubjectsObj, [mhs], true);
+        });
+
+        // Generate Blob dan Unduh File
+        const buffer = await workbook.xlsx.writeBuffer();
+        const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        saveAs(blob, `Rekap_Nilai_Akademik_PRO.xlsx`);
+
+        // Kembalikan tombol ke semula
+        btn.innerHTML = originalText;
+        btn.classList.remove('opacity-75', 'cursor-not-allowed');
+    }
+
+    function resetData() {
+        dataByClass = {}; subjectsByClass = {}; outlierData = {};
+        document.getElementById('resultContainer').innerHTML = "";
+        document.getElementById('actionArea').classList.add('hidden');
+        updateStatus("", false);
+    }
+
+    function updateStatus(msg, isLoading) {
+        const el = document.getElementById('status');
+        el.innerText = msg;
+        el.className = `mt-3 text-xs font-bold h-4 ${isLoading ? 'text-blue-500 animate-pulse' : 'text-emerald-600'}`;
+    }
+</script>
+
+</body>
+</html>
