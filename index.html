@@ -52,7 +52,7 @@
                     <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"></path></svg>
                 </div>
                 <h3 class="text-sm font-bold text-slate-800">Pilih Dokumen Laporan Nilai (PDF)</h3>
-                <p class="text-slate-500 text-xs mt-1">Sistem menjamin keakuratan kalkulasi jumlah mahasiswa per kelas (termasuk nilai kosong/Skripsi).</p>
+                <p class="text-slate-500 text-xs mt-1">Sistem dibekali State Retention & Normalisasi Karakter untuk akurasi maksimal.</p>
                 <input type="file" id="fileInput" accept=".pdf" class="hidden" onchange="processFile(this)">
             </div>
             <div id="status" class="mt-3 text-xs font-bold text-blue-600 h-4"></div>
@@ -64,10 +64,8 @@
             <button id="tabBtnEvaluasi" onclick="switchTab('evaluasi')" class="py-2 px-4 border-b-2 border-transparent text-slate-500 hover:text-slate-700 font-bold text-sm transition-colors">Evaluasi Kelulusan</button>
         </div>
 
-        <!-- Render Container (Tab Rekap) -->
+        <!-- Render Container -->
         <div id="tabContentRekap" class="space-y-6 hidden"></div>
-        
-        <!-- Render Container (Tab Evaluasi) -->
         <div id="tabContentEvaluasi" class="space-y-6 hidden"></div>
         
     </div>
@@ -80,9 +78,7 @@
     let availableClasses = new Set();
     
     const GRADE_WEIGHTS = { 'A': 4, 'B': 3, 'C': 2, 'D': 1, 'E': 0, 'F': 0 };
-    const GRADE_REGEX = /^[A-F]$/i; 
 
-    // Fungsi Navigasi Tab
     function switchTab(tabId) {
         const rekapBtn = document.getElementById('tabBtnRekap');
         const evalBtn = document.getElementById('tabBtnEvaluasi');
@@ -122,27 +118,60 @@
         reader.readAsArrayBuffer(file);
     }
 
+    // Normalisasi karakter Yunani/Sirilik/OCR yang sering muncul pada PDF Siakad
+    function normalizeText(str) {
+        return str
+            .replace(/[\u0399\u0406]/g, 'I') // Iota Yunani / I Sirilik -> I
+            .replace(/[\u0391\u0410]/g, 'A') // Alpha / A Sirilik -> A
+            .replace(/[\u0392\u0412]/g, 'B') // Beta / B Sirilik -> B
+            .replace(/[\u0395\u0415]/g, 'E') // Epsilon -> E
+            .replace(/[\u039A\u041A]/g, 'K') // Kappa -> K
+            .replace(/[\u039C\u041C]/g, 'M') // Mu -> M
+            .replace(/[\u039F\u041E]/g, 'O') // Omicron -> O
+            .replace(/[\u03A1\u0420]/g, 'P') // Rho -> P
+            .replace(/[\u03A4\u0422]/g, 'T') // Tau -> T
+            .replace(/Ш/g, 'III');
+    }
+
     async function extractDataFromPDF(pdf) {
         updateStatus(`Mengekstrak data dari ${pdf.numPages} halaman...`, true);
+
+        let currentClass = "UMUM";
+        let currentSubject = "";
+        let currentSKS = 2; 
 
         for (let i = 1; i <= pdf.numPages; i++) {
             const page = await pdf.getPage(i);
             const textContent = await page.getTextContent();
-            const items = textContent.items.map(item => item.str.trim()).filter(str => str !== "");
+            
+            let rawItems = [];
+            textContent.items.forEach(item => {
+                let splitStrs = item.str.split(/[\r\n]+/);
+                splitStrs.forEach(s => {
+                    let clean = normalizeText(s).trim();
+                    if (clean !== "") rawItems.push(clean);
+                });
+            });
+            const items = rawItems;
+            if (items.length === 0) continue; // Lewati halaman kosong tanpa mereset state
 
-            // --- 1. EKSTRAKSI & SANITASI NAMA KELAS ---
-            let currentClass = "UMUM";
+            const fullText = items.join(" ");
+
+            // --- 1. EKSTRAKSI NAMA KELAS ---
             for (let idx = 0; idx < items.length; idx++) {
-                if (/nama kelas/i.test(items[idx])) {
-                    for (let offset of [1, 2, 3, 4]) {
+                if (/nama\s*kelas/i.test(items[idx])) {
+                    for (let offset = 1; offset <= 6; offset++) {
                         let checkIdx = idx + offset;
                         if (items[checkIdx]) {
                             let txt = items[checkIdx].replace(/^[:\-\s]+/, '').trim();
-                            if (txt.length > 0 && txt.length < 8 && !/sistem|reguler|kuliah|pengajar/i.test(txt)) {
+                            if (/^(?:SKS|Sistem|Reguler|Kuliah|Pengajar|Kode|Laporan|\d+)$/i.test(txt)) continue;
+                            if (txt.length > 0 && txt.length <= 8) {
                                 txt = txt.replace(/JIA/gi, 'II A').replace(/JA/gi, 'I A');
-                                txt = txt.replace(/([IVX]+)\s*([A-B])/i, '$1 $2').toUpperCase();
-                                currentClass = txt;
-                                break;
+                                txt = txt.replace(/^([IVX]+)\s*([A-Z])$/i, '$1 $2').toUpperCase();
+                                if (/^[IVX]+\s+[A-Z]$/.test(txt)) {
+                                    currentClass = txt;
+                                    break;
+                                }
                             }
                         }
                     }
@@ -150,104 +179,184 @@
                 }
             }
 
-            // --- 2. EKSTRAKSI MATA KULIAH ---
-            let currentSubject = "";
-            let currentSKS = 2; 
+            // --- 2. EKSTRAKSI SKS DINAMIS ---
+            let sksMatch = fullText.match(/\bSKS\s*[:]?\s*(\d+)/i);
+            if (sksMatch) {
+                currentSKS = parseInt(sksMatch[1], 10) || 2;
+            }
 
-            for (let idx = 0; idx < items.length; idx++) {
-                if (/mata kuliah/i.test(items[idx])) {
-                    let inline = items[idx].replace(/mata kuliah/i, '').replace(/^[:\-\s]+/, '').trim();
-                    if (inline.length > 4) { currentSubject = inline; break; }
-                    
-                    for (let offset of [-3, -2, -1, 1, 2, 3]) {
-                        let checkIdx = idx + offset;
+            // --- 3. EKSTRAKSI MATA KULIAH (Abaikan "Kode Mata kuliah" & Tangani Baris Terpotong) ---
+            let mkIndex = items.findIndex(item => /mata\s*kuliah/i.test(item) && !/kode/i.test(item));
+            if (mkIndex !== -1) {
+                let tempSubject = "";
+                let inline = items[mkIndex].replace(/mata\s*kuliah/i, '').replace(/^[:\-\s]+/, '').trim();
+                if (inline.length > 3) tempSubject = inline;
+
+                if (!tempSubject) {
+                    // Cek sesudah dan sebelum label "Mata kuliah" (untuk layout yang terbalik)
+                    let searchOffsets = [1, 2, 3, 4, 5, -1, -2, -3, -4];
+                    for (let offset of searchOffsets) {
+                        let checkIdx = mkIndex + offset;
                         if (items[checkIdx]) {
                             let txt = items[checkIdx].trim();
-                            if (txt.startsWith(":") && txt.length > 4 && !/reguler/i.test(txt)) {
-                                currentSubject = txt; break;
+                            if (txt === ":" && items[checkIdx + 1]) {
+                                let nextTxt = items[checkIdx + 1].trim();
+                                if (nextTxt.length > 3 && !/^(?:GIZ|GZ|MWU|MPK)\-?\d|Nama\s*Kelas|Kelas\s*\/|Sistem|Reguler|SKS|Periode/i.test(nextTxt)) {
+                                    tempSubject = nextTxt;
+                                    // Gabungkan jika nama MK terpotong ke token berikutnya
+                                    if (items[checkIdx + 2] && /^[A-Z\(\)\&\-\s]+$/.test(items[checkIdx + 2]) && !/^(?:Nama|Kelas|Kode|SKS|No|NIM|LAPORAN|Program|Periode)/i.test(items[checkIdx + 2])) {
+                                        tempSubject += " " + items[checkIdx + 2].trim();
+                                    }
+                                    break;
+                                }
+                            } else if (txt.startsWith(":") && txt.length > 4) {
+                                let cleanTxt = txt.replace(/^[:\-\s]+/, '').trim();
+                                if (!/^(?:GIZ|GZ|MWU|MPK)\-?\d|Nama\s*Kelas|Kelas\s*\/|Sistem|Reguler|SKS|^[IVX]+\s*[A-Z]?$/i.test(cleanTxt)) {
+                                    tempSubject = cleanTxt;
+                                    if (items[checkIdx + 1] && /^[A-Z\(\)\&\-\s]+$/.test(items[checkIdx + 1]) && !/^(?:Nama|Kelas|Kode|SKS|No|NIM|LAPORAN|Program|Periode)/i.test(items[checkIdx + 1])) {
+                                        tempSubject += " " + items[checkIdx + 1].trim();
+                                    }
+                                    break;
+                                }
                             }
                         }
                     }
-                    if (currentSubject) break;
-
-                    for (let offset of [-3, -2, -1, 1, 2, 3]) {
-                        let checkIdx = idx + offset;
-                        if (items[checkIdx] === ":" && items[checkIdx+1] && items[checkIdx+1].length > 4) {
-                            currentSubject = items[checkIdx+1].trim(); break;
-                        }
-                    }
-                    if (currentSubject) break;
-
-                    for (let offset of [-2, -1, 1, 2]) {
-                        let checkIdx = idx + offset;
-                        let txt = items[checkIdx] ? items[checkIdx].trim() : "";
-                        if (txt.length > 5 && txt === txt.toUpperCase() && !/PENGAJAR|SISTEM|REGULER/i.test(txt)) {
-                            currentSubject = txt; break;
-                        }
-                    }
-                    break;
+                }
+                
+                if (tempSubject) {
+                    currentSubject = tempSubject
+                        .replace(/^[:\-\s]+/, '')
+                        .split(/Nama\s*Kelas|Kelas\s*\/|Pengajar|Kode\s*Mata|Sistem\s*Kuliah/i)[0]
+                        .replace(/\s+/g, ' ')
+                        .trim();
                 }
             }
 
-            if (currentSubject) {
-                currentSubject = currentSubject.replace(/^[:\-\s]+/, '').split(/Nama|Kelas|Pengajar/i)[0].trim();
-            }
             if (!currentSubject || currentSubject === "") {
                 currentSubject = "[MATKUL HALAMAN " + i + "]"; 
             }
 
             if (!subjectsByClass[currentClass]) subjectsByClass[currentClass] = {};
-            if (!subjectsByClass[currentClass][currentSubject]) {
-                subjectsByClass[currentClass][currentSubject] = currentSKS;
-            }
+            subjectsByClass[currentClass][currentSubject] = currentSKS;
             if (!dataByClass[currentClass]) dataByClass[currentClass] = {};
 
-            // --- 3. EKSTRAKSI MAHASISWA DAN NILAI ---
+            // --- 4. EKSTRAKSI MAHASISWA & NILAI ---
             for (let j = 0; j < items.length; j++) {
-                const txt = items[j];
-                if (/^751\d{9}/.test(txt)) {
-                    let nim = txt;
-                    let nameParts = [];
-                    let bestGrade = null;
-
-                    for(let k = 1; k <= 8; k++) {
-                        let part = items[j+k];
-                        if(part && /^[A-Z\s'\.\-]+$/.test(part) && !GRADE_REGEX.test(part)) {
-                            nameParts.push(part);
-                        } else { break; } 
-                    }
-                    let name = nameParts.join(" ").trim();
+                let txt = items[j].trim();
+                
+                if (/^751\d+/.test(txt)) {
+                    let nim = txt.replace(/\D/g, ''); 
+                    let tokensToSkip = 0;
                     
-                    if (!dataByClass[currentClass][nim]) {
-                        dataByClass[currentClass][nim] = { nim: nim, name: name, grades: {} };
-                    } else if (name.length > dataByClass[currentClass][nim].name.length) {
-                        dataByClass[currentClass][nim].name = name; 
-                    }
-
-                    // Registrasikan NIM ke matkul dengan status blank ('-')
-                    // Ini wajib agar mahasiswa dihitung ke dalam "Total Mahasiswa"
-                    if (dataByClass[currentClass][nim].grades[currentSubject] === undefined) {
-                        dataByClass[currentClass][nim].grades[currentSubject] = '-'; 
-                    }
-
-                    // Pencarian Nilai Huruf
-                    for(let k = nameParts.length + 1; k < 15; k++) {
-                        if (!items[j+k]) continue;
-                        let val = items[j+k].trim();
-                        if (GRADE_REGEX.test(val)) {
-                            bestGrade = val.toUpperCase();
-                            break; 
+                    let tempK = 1;
+                    while (nim.length < 12 && items[j + tempK]) {
+                        let nextRaw = items[j + tempK].trim();
+                        if (/^\d+$/.test(nextRaw)) {
+                            nim += nextRaw;
+                            tokensToSkip++;
+                            tempK++;
+                        } else {
+                            break;
                         }
                     }
                     
-                    if (bestGrade) dataByClass[currentClass][nim].grades[currentSubject] = bestGrade;
+                    if (nim.length === 12 && nim.startsWith("751")) {
+                        let studentTokens = [];
+                        for (let k = 1 + tokensToSkip; k <= 35; k++) {
+                            if (!items[j + k]) break;
+                            let val = items[j + k].trim();
+                            if (/^751\d+/.test(val)) break; 
+                            if (/^Rata-rata|^Pengisian|^Tanggal|^Paraf|^Mata\s*kuliah|^Nama\s*Kelas|^LAPORAN/i.test(val)) break; 
+                            studentTokens.push(val);
+                        }
+
+                        // A. Ekstraksi Nama (Cek juga 1 token sebelum NIM jika posisi Nama mendahului NIM)
+                        let nameParts = [];
+                        if (j > 0) {
+                            let prevToken = items[j - 1].trim();
+                            if (/^[A-Z\s'\.\-]{3,}$/.test(prevToken) && !/^(?:NIM|NAMA|MAHASISWA|INFO|KRS|LULUS|GRADE|NILAI|TUGAS|UTS|UAS|NO)$/i.test(prevToken)) {
+                                nameParts.push(prevToken);
+                            }
+                        }
+
+                        for (let k = 0; k < studentTokens.length; k++) {
+                            let val = studentTokens[k];
+                            if (/^\d/.test(val) || /^[\d\.]+$/.test(val)) continue;
+                            if (/^[☑☐✓]$/.test(val) || /lulus|sunting|info|krs/i.test(val)) continue;
+
+                            let isGrade = false;
+                            if (/^[A-F]$/i.test(val)) {
+                                let prevVal = studentTokens[k - 1] || "";
+                                let nextVal = studentTokens[k + 1] || "";
+                                if (/^\d/.test(prevVal) || /^[☑☐✓]$/.test(nextVal) || /^\d/.test(nextVal)) {
+                                    isGrade = true;
+                                }
+                            }
+                            
+                            if (!isGrade && val.length > 0 && /^[A-Z\s'\.\-\,]+$/i.test(val)) {
+                                // Hindari duplikasi jika nama sudah terambil dari token sebelum NIM
+                                if (!nameParts.includes(val)) nameParts.push(val);
+                            }
+                        }
+                        let name = nameParts.join(" ").replace(/\s+/g, ' ').trim();
+
+                        if (!dataByClass[currentClass][nim]) {
+                            dataByClass[currentClass][nim] = { nim: nim, name: name, grades: {} };
+                        } else if (name.length > dataByClass[currentClass][nim].name.length) {
+                            dataByClass[currentClass][nim].name = name; 
+                        }
+
+                        if (dataByClass[currentClass][nim].grades[currentSubject] === undefined) {
+                            dataByClass[currentClass][nim].grades[currentSubject] = '-'; 
+                        }
+
+                        // B. Pencarian Grade (Right-to-Left + Tangani Spasi "89.80 A" atau "A 83.40")
+                        let bestGrade = null;
+                        for (let k = studentTokens.length - 1; k >= 0; k--) {
+                            let val = studentTokens[k];
+                            
+                            // Pola 1: Angka & Grade dalam 1 token (cth: "89.80 A", "43.00D")
+                            let matchScoreGrade = val.match(/^(\d+(?:\.\d+)?)\s*([A-F])$/i);
+                            if (matchScoreGrade) {
+                                bestGrade = matchScoreGrade[2].toUpperCase();
+                                break;
+                            }
+
+                            // Pola 2: Grade & Angka dalam 1 token (cth: "A 83.40")
+                            let matchGradeScore = val.match(/^([A-F])\s+(\d+(?:\.\d+)?)$/i);
+                            if (matchGradeScore) {
+                                bestGrade = matchGradeScore[1].toUpperCase();
+                                break;
+                            }
+
+                            // Pola 3: Grade berdiri sendiri
+                            if (/^[A-F]$/i.test(val)) {
+                                let hasScoreNeighbor = false;
+                                let hasCheckNeighbor = false;
+                                
+                                for (let n = Math.max(0, k - 3); n <= Math.min(studentTokens.length - 1, k + 3); n++) {
+                                    if (n === k) continue;
+                                    let neighbor = studentTokens[n];
+                                    if (/^\d/.test(neighbor)) hasScoreNeighbor = true;
+                                    if (/^[☑☐✓]$/.test(neighbor) || /lulus|sunting/i.test(neighbor)) hasCheckNeighbor = true;
+                                }
+                                
+                                if (hasScoreNeighbor || hasCheckNeighbor) {
+                                    bestGrade = val.toUpperCase();
+                                    break; 
+                                }
+                            }
+                        }
+                        
+                        if (bestGrade) {
+                            dataByClass[currentClass][nim].grades[currentSubject] = bestGrade;
+                        }
+                    }
                 }
             }
         }
 
-        // Kalkulasi Statistik Kelulusan Sebelum Outlier Dipisah
         calculateGraduationStats();
-
         separateOutliers();
         renderTables();
         
@@ -258,7 +367,6 @@
         document.getElementById('actionArea').classList.remove('hidden');
     }
 
-    // --- FUNGSI KALKULASI STATISTIK KELULUSAN (PERBAIKAN LOGIKA) ---
     function calculateGraduationStats() {
         summaryStats = {};
         availableClasses.clear();
@@ -273,15 +381,11 @@
                     if (!summaryStats[cls]) summaryStats[cls] = {};
                     if (!summaryStats[cls][sub]) summaryStats[cls][sub] = { pass: 0, total: 0 };
                     
-                    // PERBAIKAN: Hitung populasi (total) DULU, tidak peduli apa pun nilainya
-                    // Jika nim ada di absensi matkul tsb (termasuk yg blank '-'), hitung sebagai 1 mahasiswa
                     summaryStats[cls][sub].total++;
                     
                     let gradeLetter = mhs.grades[sub];
                     let bobot = GRADE_WEIGHTS[gradeLetter] !== undefined ? GRADE_WEIGHTS[gradeLetter] : -1;
                     
-                    // ATURAN LULUS: Bobot 4, 3, 2 (A, B, C)
-                    // Jika blank (-1) atau E (0) atau D (1), maka kondisi ini diabaikan (tidak dihitung lulus)
                     if (bobot >= 2) {
                         summaryStats[cls][sub].pass++;
                     }
@@ -337,7 +441,6 @@
         rekapContainer.innerHTML = "";
         evalContainer.innerHTML = "";
         
-        // --- 1. RENDER TAB EVALUASI KELULUSAN ---
         let classes = Array.from(availableClasses).sort();
         let evalHTML = `<div class="grid grid-cols-1 lg:grid-cols-2 gap-6">`;
         
@@ -388,7 +491,6 @@
         evalHTML += `</div>`;
         evalContainer.innerHTML = evalHTML;
 
-        // --- 2. RENDER TAB REKAPITULASI ---
         const sortedClasses = Object.keys(dataByClass).sort();
         sortedClasses.forEach((cls) => {
             if(Object.keys(dataByClass[cls]).length === 0) return; 
@@ -397,7 +499,6 @@
             rekapContainer.innerHTML += buildTableHTML(cls, subjectsList, subjectsObj, Object.values(dataByClass[cls]), false);
         });
 
-        // --- 3. RENDER LINTAS ANGKATAN ---
         if (Object.keys(outlierData).length > 0) {
             rekapContainer.innerHTML += `
                 <div class="mt-8 mb-4 border-l-4 border-amber-500 pl-4">
@@ -504,9 +605,6 @@
         `;
     }
 
-    // =====================================================================
-    // FUNGSI EKSPOR EXCELJS
-    // =====================================================================
     async function exportToExcelPro() {
         const btn = document.getElementById('btnExport');
         const originalText = btn.innerHTML;
@@ -517,7 +615,6 @@
         workbook.creator = 'Sistem Rekap Admin Akademik';
         let sheetNames = new Set(); 
 
-        // --- 1. SHEET EVALUASI KELULUSAN ---
         const createSummarySheet = () => {
             let classes = Array.from(availableClasses).sort();
             if (classes.length === 0) return;
@@ -582,7 +679,6 @@
             });
         };
 
-        // --- 2. SHEET KELAS REGULER ---
         const createRegularClassSheet = (rawTitle, subjectsList, subjectsObj, students) => {
             let sheetName = rawTitle.replace(/[\[\]\*\/\\\?\:]/g, '-').trim();
             if (sheetName.length > 30) sheetName = sheetName.substring(0, 15) + "..." + sheetName.substring(sheetName.length - 8);
@@ -671,7 +767,6 @@
             });
         };
 
-        // --- EKSEKUSI PEMBUATAN SHEET ---
         createSummarySheet(); 
 
         Object.keys(dataByClass).sort().forEach(cls => {
@@ -682,7 +777,6 @@
             }
         });
 
-        // --- 3. SHEET KHUSUS OUTLIERS ---
         const outlierStudents = Object.values(outlierData).sort((a,b) => a.name.localeCompare(b.name));
         if (outlierStudents.length > 0) {
             const sheetOutlier = workbook.addWorksheet('Lintas Angkatan', {views: [{state: 'frozen', xSplit: 3}]});
