@@ -118,19 +118,28 @@
         reader.readAsArrayBuffer(file);
     }
 
-    // Normalisasi karakter Yunani/Sirilik/OCR yang sering muncul pada PDF Siakad
     function normalizeText(str) {
         return str
-            .replace(/[\u0399\u0406]/g, 'I') // Iota Yunani / I Sirilik -> I
-            .replace(/[\u0391\u0410]/g, 'A') // Alpha / A Sirilik -> A
-            .replace(/[\u0392\u0412]/g, 'B') // Beta / B Sirilik -> B
-            .replace(/[\u0395\u0415]/g, 'E') // Epsilon -> E
-            .replace(/[\u039A\u041A]/g, 'K') // Kappa -> K
-            .replace(/[\u039C\u041C]/g, 'M') // Mu -> M
-            .replace(/[\u039F\u041E]/g, 'O') // Omicron -> O
-            .replace(/[\u03A1\u0420]/g, 'P') // Rho -> P
-            .replace(/[\u03A4\u0422]/g, 'T') // Tau -> T
+            .replace(/[\u0399\u0406]/g, 'I')
+            .replace(/[\u0391\u0410]/g, 'A')
+            .replace(/[\u0392\u0412]/g, 'B')
+            .replace(/[\u0395\u0415]/g, 'E')
+            .replace(/[\u039A\u041A]/g, 'K')
+            .replace(/[\u039C\u041C]/g, 'M')
+            .replace(/[\u039F\u041E]/g, 'O')
+            .replace(/[\u03A1\u0420]/g, 'P')
+            .replace(/[\u03A4\u0422]/g, 'T')
             .replace(/Ш/g, 'III');
+    }
+
+    // Validasi ketat agar kode kelas (seperti IIIB), nama dosen, atau kop surat tidak dianggap Mata Kuliah
+    function isValidSubjectCandidate(txt) {
+        if (!txt || txt.length <= 3) return false;
+        if (/^[IVX]+\s*[A-Z]$/i.test(txt)) return false; // Tolak kode kelas (IA, IIA, IIIB, IVA, VA)
+        if (/^(?:GIZ|GZ|MWU|MPK)\-?\d/i.test(txt)) return false; // Tolak kode MK
+        if (/^(?:Nama\s*Kelas|Kelas\s*\/|Sistem\s*Kuliah|Reguler|SKS|Periode|Pengajar|LAPORAN|Program\s*Studi|Kemenkes|Poltekkes|Kementerian|Direktorat|Sumber\s*Daya|Politeknik|Jalan|Gorontalo|https?:|No$|NIM$|NAMA$)/i.test(txt)) return false;
+        if (/(?:SKM|M\.Kes|S\.Gz|M\.Si|S\.T\.P|S\.SiT|M\.Pd|S\.H\.|M\.H\.|MPH|SST|M\.Gizi|S\.Tr\.Gz|AMd\.Gz|Dr\s)/i.test(txt)) return false; // Tolak nama pengajar bergelar
+        return true;
     }
 
     async function extractDataFromPDF(pdf) {
@@ -153,7 +162,7 @@
                 });
             });
             const items = rawItems;
-            if (items.length === 0) continue; // Lewati halaman kosong tanpa mereset state
+            if (items.length === 0) continue;
 
             const fullText = items.join(" ");
 
@@ -185,40 +194,39 @@
                 currentSKS = parseInt(sksMatch[1], 10) || 2;
             }
 
-            // --- 3. EKSTRAKSI MATA KULIAH (Abaikan "Kode Mata kuliah" & Tangani Baris Terpotong) ---
+            // --- 3. EKSTRAKSI MATA KULIAH (Tangani format dengan/tanpa ':' & cegah kode kelas masuk) ---
             let mkIndex = items.findIndex(item => /mata\s*kuliah/i.test(item) && !/kode/i.test(item));
             if (mkIndex !== -1) {
                 let tempSubject = "";
                 let inline = items[mkIndex].replace(/mata\s*kuliah/i, '').replace(/^[:\-\s]+/, '').trim();
-                if (inline.length > 3) tempSubject = inline;
+                if (isValidSubjectCandidate(inline)) tempSubject = inline;
 
                 if (!tempSubject) {
-                    // Cek sesudah dan sebelum label "Mata kuliah" (untuk layout yang terbalik)
                     let searchOffsets = [1, 2, 3, 4, 5, -1, -2, -3, -4];
                     for (let offset of searchOffsets) {
                         let checkIdx = mkIndex + offset;
-                        if (items[checkIdx]) {
-                            let txt = items[checkIdx].trim();
-                            if (txt === ":" && items[checkIdx + 1]) {
-                                let nextTxt = items[checkIdx + 1].trim();
-                                if (nextTxt.length > 3 && !/^(?:GIZ|GZ|MWU|MPK)\-?\d|Nama\s*Kelas|Kelas\s*\/|Sistem|Reguler|SKS|Periode/i.test(nextTxt)) {
-                                    tempSubject = nextTxt;
-                                    // Gabungkan jika nama MK terpotong ke token berikutnya
-                                    if (items[checkIdx + 2] && /^[A-Z\(\)\&\-\s]+$/.test(items[checkIdx + 2]) && !/^(?:Nama|Kelas|Kode|SKS|No|NIM|LAPORAN|Program|Periode)/i.test(items[checkIdx + 2])) {
-                                        tempSubject += " " + items[checkIdx + 2].trim();
-                                    }
-                                    break;
-                                }
-                            } else if (txt.startsWith(":") && txt.length > 4) {
-                                let cleanTxt = txt.replace(/^[:\-\s]+/, '').trim();
-                                if (!/^(?:GIZ|GZ|MWU|MPK)\-?\d|Nama\s*Kelas|Kelas\s*\/|Sistem|Reguler|SKS|^[IVX]+\s*[A-Z]?$/i.test(cleanTxt)) {
-                                    tempSubject = cleanTxt;
-                                    if (items[checkIdx + 1] && /^[A-Z\(\)\&\-\s]+$/.test(items[checkIdx + 1]) && !/^(?:Nama|Kelas|Kode|SKS|No|NIM|LAPORAN|Program|Periode)/i.test(items[checkIdx + 1])) {
-                                        tempSubject += " " + items[checkIdx + 1].trim();
-                                    }
-                                    break;
-                                }
+                        if (!items[checkIdx]) continue;
+                        let txt = items[checkIdx].trim();
+
+                        let candidate = "";
+                        let nextIdx = checkIdx + 1;
+
+                        if (txt === ":" && items[checkIdx + 1]) {
+                            candidate = items[checkIdx + 1].trim();
+                            nextIdx = checkIdx + 2;
+                        } else if (txt.startsWith(":")) {
+                            candidate = txt.replace(/^[:\-\s]+/, '').trim();
+                        } else if (txt === txt.toUpperCase() && /^[A-Z0-9\s\(\)\&\,\-\/]+$/.test(txt)) {
+                            // Tangani nama MK huruf kapital yang tidak diawali tanda ':'
+                            candidate = txt;
+                        }
+
+                        if (isValidSubjectCandidate(candidate)) {
+                            tempSubject = candidate;
+                            if (items[nextIdx] && items[nextIdx] === items[nextIdx].toUpperCase() && /^[A-Z\(\)\&\-\s]+$/.test(items[nextIdx]) && isValidSubjectCandidate(items[nextIdx])) {
+                                tempSubject += " " + items[nextIdx].trim();
                             }
+                            break;
                         }
                     }
                 }
@@ -270,7 +278,7 @@
                             studentTokens.push(val);
                         }
 
-                        // A. Ekstraksi Nama (Cek juga 1 token sebelum NIM jika posisi Nama mendahului NIM)
+                        // A. Ekstraksi Nama
                         let nameParts = [];
                         if (j > 0) {
                             let prevToken = items[j - 1].trim();
@@ -294,7 +302,6 @@
                             }
                             
                             if (!isGrade && val.length > 0 && /^[A-Z\s'\.\-\,]+$/i.test(val)) {
-                                // Hindari duplikasi jika nama sudah terambil dari token sebelum NIM
                                 if (!nameParts.includes(val)) nameParts.push(val);
                             }
                         }
@@ -310,26 +317,23 @@
                             dataByClass[currentClass][nim].grades[currentSubject] = '-'; 
                         }
 
-                        // B. Pencarian Grade (Right-to-Left + Tangani Spasi "89.80 A" atau "A 83.40")
+                        // B. Pencarian Grade
                         let bestGrade = null;
                         for (let k = studentTokens.length - 1; k >= 0; k--) {
                             let val = studentTokens[k];
                             
-                            // Pola 1: Angka & Grade dalam 1 token (cth: "89.80 A", "43.00D")
                             let matchScoreGrade = val.match(/^(\d+(?:\.\d+)?)\s*([A-F])$/i);
                             if (matchScoreGrade) {
                                 bestGrade = matchScoreGrade[2].toUpperCase();
                                 break;
                             }
 
-                            // Pola 2: Grade & Angka dalam 1 token (cth: "A 83.40")
                             let matchGradeScore = val.match(/^([A-F])\s+(\d+(?:\.\d+)?)$/i);
                             if (matchGradeScore) {
                                 bestGrade = matchGradeScore[1].toUpperCase();
                                 break;
                             }
 
-                            // Pola 3: Grade berdiri sendiri
                             if (/^[A-F]$/i.test(val)) {
                                 let hasScoreNeighbor = false;
                                 let hasCheckNeighbor = false;
